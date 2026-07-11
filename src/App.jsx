@@ -46,6 +46,7 @@ const uid = () => Math.random().toString(36).slice(2) + Date.now().toString(36);
 // 🎥 ضع روابط الفيديوهات التعليمية لكل سنسر في videoUrl (من يوتيوب أو غيره)
 const SENSOR_TYPES = {
   libre2:            { name: 'Libre 2',              duration: 14, reminderBefore: 2, defaultPrice: 95000,  color: 'bg-sky-100 text-sky-800 border-sky-200',       videoUrl: '' },
+  libre2_plus:       { name: 'Libre 2 Plus',        duration: 15, reminderBefore: 2, defaultPrice: 105000, color: 'bg-blue-100 text-blue-800 border-blue-200',     videoUrl: '' },
   libre3_plus:       { name: 'Libre 3 Plus',        duration: 15, reminderBefore: 2, defaultPrice: 125000, color: 'bg-indigo-100 text-indigo-800 border-indigo-200', videoUrl: '' },
   sibionics_gs1:     { name: 'Sibionics GS1',        duration: 14, reminderBefore: 2, defaultPrice: 80000,  color: 'bg-emerald-100 text-teal-800 border-emerald-200', videoUrl: '' },
   sibionics_android: { name: 'Sibionics أندرويد',   duration: 25, reminderBefore: 2, defaultPrice: 65000,  color: 'bg-amber-100 text-amber-800 border-amber-200',   videoUrl: '' },
@@ -69,6 +70,7 @@ const liveConfig = {
   disclaimer: STORE_CONFIG.disclaimer,
   videos: {
     libre2: 'https://store.lcareiq.com/#libre2',
+    libre2_plus: 'https://store.lcareiq.com/#libre2plus',
     libre3_plus: 'https://store.lcareiq.com/#libre3',
     sibionics_gs1: 'https://store.lcareiq.com/#sibionics',
     sibionics_android: 'https://store.lcareiq.com/#sibionics',
@@ -81,6 +83,7 @@ const liveConfig = {
 };
 const DEFAULT_VIDEOS = {
   libre2: 'https://store.lcareiq.com/#libre2',
+  libre2_plus: 'https://store.lcareiq.com/#libre2plus',
   libre3_plus: 'https://store.lcareiq.com/#libre3',
   sibionics_gs1: 'https://store.lcareiq.com/#sibionics',
   sibionics_android: 'https://store.lcareiq.com/#sibionics',
