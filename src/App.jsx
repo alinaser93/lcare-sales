@@ -1,44 +1,14 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   LayoutDashboard, Plus, Users, Wallet, Download, Upload, Copy, MessageCircle,
   Phone, MapPin, Calendar, TrendingUp, Bell, Check, X, Search, Trash2,
   Sparkles, AlertCircle, Clock, Package, Loader2, RefreshCw, FileText,
   ChevronLeft, ChevronRight, DollarSign, UserPlus, Zap, Edit3, Save,
-  HardDrive, Shield, FileUp, Bot, Sparkle, ListChecks,
-  Cloud, CloudOff, BarChart3, Award, AlertTriangle, Send, Megaphone, Target
+  LogOut, Shield, FileUp, Bot, Sparkle, ListChecks,
+  Cloud, BarChart3, Award, AlertTriangle, Send, Megaphone, Target
 } from 'lucide-react';
 
-import { cloudEnabled, cloudLoad, cloudSave, cloudSubscribe } from './supabase';
-
-// ================ Storage (cloud + local cache) ================
-const STORAGE_KEY = 'lcare-sales-v1';
-
-// يقرأ من السحابة أولاً (إن كانت مفعّلة)، ثم من الذاكرة المحلية كنسخة احتياطية.
-async function loadFromStorage() {
-  if (cloudEnabled) {
-    const cloud = await cloudLoad();
-    if (cloud && Array.isArray(cloud.sales)) {
-      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(cloud)); } catch (e) {}
-      return cloud;
-    }
-  }
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) return JSON.parse(raw);
-  } catch (e) {}
-  return { sales: [] };
-}
-
-// يحفظ محلياً فوراً (سريع) ثم في السحابة (مزامنة).
-async function saveToStorage(data) {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-  } catch (e) {
-    console.error('Local save error:', e);
-  }
-  if (cloudEnabled) cloudSave(data);
-  return true;
-}
+import { cloudLoad, cloudSave, cloudSubscribe, protectedFetch } from './supabase';
 
 const uid = () => Math.random().toString(36).slice(2) + Date.now().toString(36);
 
@@ -147,7 +117,7 @@ const extractFromScreenshot = async (base64, mediaType) => {
 - إذا لم تجد معلومة اجعلها null
 - أرجع JSON فقط.`;
 
-  const response = await fetch('/api/extract', {
+  const response = await protectedFetch('/api/extract', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -277,7 +247,7 @@ const extractOrdersFromChat = async (fullText, onProgress) => {
   for (let i = 0; i < chunks.length; i++) {
     if (onProgress) onProgress(i + 1, chunks.length);
     try {
-      const response = await fetch('/api/extract', {
+      const response = await protectedFetch('/api/extract', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -412,88 +382,125 @@ const genReminderMsg = (sale) => {
 };
 
 // ================ Main App ================
-export default function LCareSalesApp() {
-  const [sales, setSales] = useState([]);
+function settingsFor(config) {
+  const videos = { ...DEFAULT_VIDEOS };
+  for (const [key, url] of Object.entries(config?.videos || {})) {
+    if (typeof url === 'string' && url.trim()) videos[key] = url;
+  }
+  return {
+    ...config,
+    website: config?.website ?? STORE_CONFIG.website,
+    disclaimer: config?.disclaimer ?? STORE_CONFIG.disclaimer,
+    videos,
+  };
+}
+
+export default function LCareSalesApp({ onLogout }) {
+  const [snapshot, setSnapshot] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [tab, setTab] = useState('dashboard');
-  const [storeSettings, setStoreSettings] = useState({ website: liveConfig.website, disclaimer: liveConfig.disclaimer, videos: { ...liveConfig.videos } });
   const [toast, setToast] = useState(null);
   const [pendingConfirm, setPendingConfirm] = useState(null);
+  const mounted = useRef(false);
+  const snapshotRef = useRef(null);
+  const readId = useRef(0);
+  const reading = useRef(false);
+  const writing = useRef(false);
+  const toastTimer = useRef(null);
+  const sales = snapshot?.sales ?? [];
+  const storeSettings = useMemo(() => settingsFor(snapshot?.config), [snapshot?.config]);
+
+  const showToast = (msg, type = 'success') => {
+    if (!mounted.current) return;
+    clearTimeout(toastTimer.current);
+    setToast({ msg, type });
+    toastTimer.current = setTimeout(() => setToast(null), type === 'error' ? 6000 : 2800);
+  };
+
+  // Only display a validated cloud snapshot. Keep message drafts on sales-only updates.
+  const applySnapshot = (data) => {
+    if (!mounted.current || !Array.isArray(data?.sales)) return false;
+    const previous = snapshotRef.current;
+    const next = previous && JSON.stringify(previous.config) === JSON.stringify(data.config)
+      ? { ...data, config: previous.config } : data;
+    const { website, disclaimer, videos } = settingsFor(next.config);
+    Object.assign(liveConfig, { website, disclaimer, videos });
+    snapshotRef.current = next;
+    setSnapshot(next);
+    return true;
+  };
 
   const loadData = async (isRefresh = false) => {
+    if (writing.current || reading.current) return;
+    const id = ++readId.current;
+    reading.current = true;
+    setRefreshing(isRefresh);
+    setError(null);
     try {
-      if (isRefresh) setRefreshing(true);
-      setError(null);
-      const data = await loadFromStorage();
-      setSales(data.sales || []);
-      // حمّل الإعدادات (الموقع، الفيديوهات، إخلاء المسؤولية) إن وُجدت
-      if (data.config) {
-        if (data.config.website) liveConfig.website = data.config.website;
-        if (data.config.disclaimer) liveConfig.disclaimer = data.config.disclaimer;
-        if (data.config.videos) {
-          // ادمج فقط القيم غير الفارغة حتى لا تطغى إعدادات قديمة فارغة على الروابط الصحيحة
-          const merged = { ...liveConfig.videos };
-          for (const [k, v] of Object.entries(data.config.videos)) {
-            if (v && String(v).trim()) merged[k] = v;
-          }
-          liveConfig.videos = merged;
-        }
-        setStoreSettings({ website: liveConfig.website, disclaimer: liveConfig.disclaimer, videos: { ...liveConfig.videos } });
-      }
+      const data = await cloudLoad();
+      if (id !== readId.current) return;
+      if (!applySnapshot(data)) throw new Error('بيانات المبيعات غير صالحة.');
     } catch (err) {
-      console.error('Load error:', err);
-      setError(err.message);
+      if (id === readId.current) setError(err?.message || 'تعذّر تحميل المبيعات.');
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (id === readId.current) {
+        reading.current = false;
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   };
 
-  // Helper to update sales and persist (config rides along so cloud keeps both)
-  const persistSales = async (newSales) => {
-    setSales(newSales);
-    await saveToStorage({ sales: newSales, config: {
-      website: liveConfig.website,
-      disclaimer: liveConfig.disclaimer,
-      videos: liveConfig.videos,
-    }});
-  };
-
-  // حفظ إعدادات الرسائل (الموقع، إخلاء المسؤولية، روابط الفيديو)
-  const saveSettings = async (next) => {
-    liveConfig.website = next.website;
-    liveConfig.disclaimer = next.disclaimer;
-    liveConfig.videos = { ...next.videos };
-    setStoreSettings({ website: next.website, disclaimer: next.disclaimer, videos: { ...next.videos } });
-    await saveToStorage({ sales, config: {
-      website: liveConfig.website,
-      disclaimer: liveConfig.disclaimer,
-      videos: liveConfig.videos,
-    }});
-    showToast('تم حفظ الإعدادات ✓');
-  };
-
   useEffect(() => {
+    mounted.current = true;
     loadData();
-  }, []);
-
-  // مزامنة حيّة: عند تعديل جهاز آخر للبيانات، حدّث هذا الجهاز تلقائياً
-  useEffect(() => {
-    if (!cloudEnabled) return;
-    const unsub = cloudSubscribe((incoming) => {
-      if (incoming && Array.isArray(incoming.sales)) {
-        setSales(incoming.sales);
-        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(incoming)); } catch (e) {}
-      }
+    const unsubscribe = cloudSubscribe(data => {
+      if (reading.current || writing.current || !snapshotRef.current) return false;
+      return applySnapshot(data);
     });
-    return unsub;
+    return () => {
+      mounted.current = false;
+      readId.current++;
+      reading.current = false;
+      snapshotRef.current = null;
+      Object.assign(liveConfig, settingsFor());
+      clearTimeout(toastTimer.current);
+      unsubscribe?.();
+    };
   }, []);
 
-  const showToast = (msg, type = 'success') => {
-    setToast({ msg, type });
-    setTimeout(() => setToast(null), 2800);
+  // Reject actions from older renders (e.g. an open delete confirmation).
+  const persist = async (changes) => {
+    if (!mounted.current) return false;
+    if (reading.current || writing.current) {
+      showToast('انتظر اكتمال المزامنة ثم حاول مجدداً.', 'error');
+      return false;
+    }
+    if (!snapshot || snapshotRef.current !== snapshot) {
+      showToast('تغيّرت البيانات. راجعها قبل إعادة المحاولة.', 'error');
+      return false;
+    }
+    writing.current = true;
+    setSaving(true);
+    try {
+      const next = { ...snapshot, ...changes };
+      if (await cloudSave(next) !== true) throw new Error('تعذّر تأكيد الحفظ. حدّث البيانات قبل المحاولة مجدداً.');
+      return applySnapshot(next);
+    } catch (err) {
+      showToast(err?.message || 'تعذّر تأكيد الحفظ. حدّث البيانات قبل المحاولة مجدداً.', 'error');
+      return false;
+    } finally {
+      writing.current = false;
+      if (mounted.current) setSaving(false);
+    }
+  };
+
+  const persistSales = newSales => persist({ sales: newSales });
+  const saveSettings = async (next) => {
+    if (await persist({ config: next })) showToast('تم حفظ الإعدادات ✓');
   };
 
   // Derive customers from sales (grouped by phone)
@@ -580,7 +587,7 @@ export default function LCareSalesApp() {
       : sales;
 
     const newSales = [newSale, ...updatedExisting];
-    await persistSales(newSales);
+    if (!await persistSales(newSales)) return null;
 
     showToast(isRenewal
       ? `تم تسجيل التجديد • عمولة مريم ${fmtMoney(COMMISSION_RENEWAL)}`
@@ -598,7 +605,7 @@ export default function LCareSalesApp() {
       confirmLabel: 'حذف',
       action: async () => {
         const newSales = sales.filter(s => s.id !== id);
-        await persistSales(newSales);
+        if (!await persistSales(newSales)) return;
         showToast('تم الحذف');
       },
     });
@@ -620,8 +627,9 @@ export default function LCareSalesApp() {
     }
 
     const newSales = sales.map(s => s.id === id ? updated : s);
-    await persistSales(newSales);
+    if (!await persistSales(newSales)) return false;
     showToast('تم تحديث المبيعة');
+    return true;
   };
 
   // تجديد سريع من شاشة التذكير: ينشئ بيعاً جديداً بنفس تفاصيل الزبون
@@ -652,7 +660,7 @@ export default function LCareSalesApp() {
       s.customerPhone === old.customerPhone && s.status === 'active'
         ? { ...s, status: 'renewed' }
         : s);
-    await persistSales([newSale, ...updated]);
+    if (!await persistSales([newSale, ...updated])) return;
     showToast(`✅ تم التجديد • عمولة مريم ${fmtMoney(COMMISSION_RENEWAL)}`);
   };
 
@@ -660,10 +668,11 @@ export default function LCareSalesApp() {
   const setReminderOutcome = async (saleId, outcome, reason = '') => {
     const newSales = sales.map(s =>
       s.id === saleId ? { ...s, reminderOutcome: outcome, reminderReason: reason } : s);
-    await persistSales(newSales);
+    if (!await persistSales(newSales)) return false;
     if (outcome === 'not_renewed') showToast('تم تسجيل السبب');
     else if (outcome === 'pending_reply') showToast('تم وضع علامة: بانتظار الرد');
     else showToast('تم التحديث');
+    return true;
   };
 
   const updateCustomer = async (phoneKey, updates) => {
@@ -682,8 +691,9 @@ export default function LCareSalesApp() {
         customerId:      cleanUpdates.phone    !== undefined ? cleanUpdates.phone    : s.customerId,
       };
     });
-    await persistSales(newSales);
+    if (!await persistSales(newSales)) return false;
     showToast('تم تحديث بيانات الزبون');
+    return true;
   };
 
   const deleteCustomer = (phoneKey) => {
@@ -697,7 +707,7 @@ export default function LCareSalesApp() {
       confirmLabel: 'حذف نهائياً',
       action: async () => {
         const newSales = sales.filter(s => s.customerPhone !== phoneKey);
-        await persistSales(newSales);
+        if (!await persistSales(newSales)) return;
         showToast('تم حذف الزبون');
       },
     });
@@ -705,7 +715,7 @@ export default function LCareSalesApp() {
 
   // Restore a full backup (replaces all data)
   const restoreBackup = async (backupSales) => {
-    await persistSales(backupSales);
+    if (!await persistSales(backupSales)) return;
     showToast(`تم استرجاع ${backupSales.length} مبيعة بنجاح`);
   };
 
@@ -730,7 +740,7 @@ export default function LCareSalesApp() {
       confirmLabel: `حذف ${removed} تكرار`,
       action: async () => {
         // أعد الترتيب للأصل (الأحدث أولاً بتاريخ الإنشاء)
-        await persistSales(unique.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')));
+        if (!await persistSales(unique.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')))) return;
         showToast(`✨ تم حذف ${removed} مبيعة مكررة`);
       },
     });
@@ -794,7 +804,7 @@ export default function LCareSalesApp() {
 
     // Newest first
     const merged = [...toAdd.reverse(), ...sales];
-    await persistSales(merged);
+    if (!await persistSales(merged)) return 0;
     showToast(`تم استيراد ${toAdd.length} طلب بنجاح ✨`);
     return toAdd.length;
   };
@@ -936,12 +946,21 @@ export default function LCareSalesApp() {
     catch (e) { showToast('تعذّر النسخ', 'error'); }
   };
 
+  const logoutButton = (
+    <button type="button" onClick={() => onLogout()} aria-label="تسجيل الخروج" title="تسجيل الخروج"
+      className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-bold text-slate-600 hover:bg-rose-50 hover:text-rose-700 transition">
+      <LogOut aria-hidden="true" className="h-[18px] w-[18px]" />
+      <span className="hidden sm:inline">خروج</span>
+    </button>
+  );
+
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50" dir="rtl">
         <div className="text-center">
           <Loader2 className="w-10 h-10 animate-spin text-teal-600 mx-auto mb-3" />
           <p className="text-slate-600 text-sm font-cairo">جاري تحميل البيانات...</p>
+          {logoutButton}
         </div>
         <style>{`
           @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700&display=swap');
@@ -963,9 +982,10 @@ export default function LCareSalesApp() {
             <AlertCircle className="w-7 h-7 text-red-600" />
           </div>
           <h2 className="font-bold text-lg mb-2">فشل تحميل البيانات</h2>
-          <p className="text-xs text-slate-500 mb-4 break-words bg-slate-50 p-3 rounded-lg" dir="ltr">
+          <p role="alert" className="text-xs text-slate-500 mb-4 break-words bg-slate-50 p-3 rounded-lg" dir="auto">
             {error}
           </p>
+          {logoutButton}
           <button onClick={() => { setLoading(true); loadData(); }}
             className="w-full bg-teal-600 hover:bg-teal-700 text-white py-2.5 rounded-xl font-bold">
             إعادة المحاولة
@@ -1027,34 +1047,30 @@ export default function LCareSalesApp() {
       {/* Header */}
       <header className="bg-white/80 backdrop-blur-2xl border-b border-slate-200/70 sticky top-0 z-20">
         <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-2xl brand-grad flex items-center justify-center shadow-brand">
+          <div className="flex items-center gap-2 sm:gap-3">
+            <div className="hidden min-[400px]:flex w-11 h-11 rounded-2xl brand-grad items-center justify-center shadow-brand">
               <span className="text-white font-black text-xl">L</span>
             </div>
             <div>
               <h1 className="font-extrabold text-[17px] leading-tight flex items-center gap-2 text-slate-900">
                 LCare
-                {cloudEnabled ? (
-                  <span className="inline-flex items-center gap-0.5 text-[10px] bg-teal-50 text-teal-600 px-2 py-0.5 rounded-full font-semibold">
-                    <Cloud className="w-2.5 h-2.5" />مُزامَن
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-0.5 text-[10px] bg-slate-100 text-slate-500 px-2 py-0.5 rounded-full font-semibold">
-                    <HardDrive className="w-2.5 h-2.5" />محلي
-                  </span>
-                )}
+                <span aria-live="polite" className="inline-flex items-center gap-0.5 text-[10px] bg-teal-50 text-teal-600 px-2 py-0.5 rounded-full font-semibold">
+                  <Cloud className="w-2.5 h-2.5" />{saving ? 'جارٍ الحفظ' : refreshing ? 'جارٍ التحديث' : 'السحابة'}
+                </span>
               </h1>
-              <p className="text-xs text-slate-400 font-medium">إدارة مبيعات مستشعرات السكر</p>
+              <p className="hidden min-[380px]:block text-xs text-slate-400 font-medium">إدارة مبيعات مستشعرات السكر</p>
             </div>
           </div>
           <div className="flex items-center gap-1">
             <button
               onClick={() => loadData(true)}
-              disabled={refreshing}
+              disabled={refreshing || saving}
+              aria-label="تحديث المبيعات"
               className="p-2.5 rounded-xl hover:bg-slate-100 disabled:opacity-50 transition"
               title="تحديث">
               <RefreshCw className={`w-[18px] h-[18px] text-slate-500 ${refreshing ? 'animate-spin-slow' : ''}`} />
             </button>
+            {logoutButton}
             {todayReminders.length > 0 && (
               <button onClick={() => setTab('dashboard')} className="relative p-2.5 rounded-xl hover:bg-slate-100 transition">
                 <Bell className="w-[18px] h-[18px] text-slate-500" />
@@ -1125,7 +1141,7 @@ export default function LCareSalesApp() {
 
       {/* Toast */}
       {toast && (
-        <div className="fixed top-20 right-1/2 translate-x-1/2 md:right-4 md:translate-x-0 z-30 animate-slide-up">
+        <div role={toast.type === 'error' ? 'alert' : 'status'} className="fixed top-20 right-1/2 translate-x-1/2 md:right-4 md:translate-x-0 z-[70] pointer-events-none animate-slide-up">
           <div className={`px-4 py-3 rounded-2xl shadow-xl text-sm font-bold max-w-xs ${toast.type === 'error' ? 'bg-gradient-to-l from-rose-600 to-red-600 text-white shadow-rose-500/40' : 'bg-gradient-to-l from-teal-600 to-emerald-600 text-white shadow-emerald-500/40'}`}>
             {toast.msg}
           </div>
@@ -1329,10 +1345,9 @@ function ReminderRow({ sale, onRenew, onOutcome }) {
   const waLink = `https://wa.me/${waPhone(sale.customerPhone)}?text=${encodeURIComponent(msg)}`;
   const isPending = sale.reminderOutcome === 'pending_reply';
 
-  const pickReason = (reason) => {
-    if (reason === 'أخرى') return; // يُكتب يدوياً بالأسفل
-    onOutcome(sale.id, 'not_renewed', reason);
-    setShowReasons(false);
+  const pickReason = async (reason) => {
+    if (reason === 'أخرى') return;
+    if (await onOutcome(sale.id, 'not_renewed', reason)) setShowReasons(false);
   };
 
   return (
@@ -1396,7 +1411,7 @@ function ReminderRow({ sale, onRenew, onOutcome }) {
             <input value={customReason} onChange={e => setCustomReason(e.target.value)}
               placeholder="أو اكتب سبباً آخر..." dir="rtl"
               className="flex-1 text-[11px] bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 outline-none focus:border-teal-400" />
-            <button onClick={() => { if (customReason.trim()) { onOutcome(sale.id, 'not_renewed', customReason.trim()); setShowReasons(false); } }}
+            <button onClick={() => pickReason(customReason.trim())}
               disabled={!customReason.trim()}
               className="text-[11px] brand-grad text-white px-3 py-1.5 rounded-lg font-bold disabled:opacity-40">حفظ</button>
             <button onClick={() => setShowReasons(false)}
@@ -1489,7 +1504,6 @@ function NewSale({ onSave, showToast }) {
       showToast('تم استخراج البيانات بنجاح ✨');
     } catch (e) {
       showToast('فشل الاستخراج - أدخل البيانات يدوياً', 'error');
-      console.error(e);
     } finally {
       setExtracting(false);
     }
@@ -1503,7 +1517,7 @@ function NewSale({ onSave, showToast }) {
     setSaving(true);
     try {
       const sale = await onSave(form);
-      setSavedSale(sale);
+      if (sale) setSavedSale(sale);
     } catch (e) {
       // Error already shown by parent
     } finally {
@@ -1810,8 +1824,7 @@ function CustomerDrawer({ customer, sales, onClose, onUpdateCustomer, onUpdateSa
 
   const saveCustomer = async () => {
     if (!form.name || !form.phone) return;
-    await onUpdateCustomer(customer.id, form);
-    setEditMode(false);
+    if (await onUpdateCustomer(customer.id, form)) setEditMode(false);
   };
 
   const cancelEdit = () => {
@@ -1904,8 +1917,7 @@ function CustomerDrawer({ customer, sales, onClose, onUpdateCustomer, onUpdateSa
                     onStartEdit={() => setEditingSaleId(s.id)}
                     onCancelEdit={() => setEditingSaleId(null)}
                     onSaveEdit={async (updates) => {
-                      await onUpdateSale(s.id, updates);
-                      setEditingSaleId(null);
+                      if (await onUpdateSale(s.id, updates)) setEditingSaleId(null);
                     }}
                     onDelete={() => onDeleteSale(s.id)}
                   />
@@ -1940,7 +1952,7 @@ function SaleCard({ sale, editing, onStartEdit, onCancelEdit, onSaveEdit, onDele
       price: sale.price, deliveryFee: sale.deliveryFee,
       platform: sale.platform, isRenewal: sale.isRenewal,
     });
-  }, [sale.id, editing]);
+  }, [sale.id, sale.saleDate, sale.sensorType, sale.price, sale.deliveryFee, sale.platform, sale.isRenewal, editing]);
 
   if (!editing) {
     return (
@@ -3097,7 +3109,8 @@ function ChatImporter({ onImport, setPendingConfirm, existingCount }) {
       confirmLabel: `استيراد ${chosen.length}`,
       action: async () => {
         const n = await onImport(chosen);
-        setImportedCount(n || chosen.length);
+        if (!n) return;
+        setImportedCount(n);
         setPhase('done');
       },
     });

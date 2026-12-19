@@ -9,32 +9,22 @@
 const MODEL = 'claude-haiku-4-5';
 
 export default async (request) => {
-  // CORS preflight
-  if (request.method === 'OPTIONS') {
-    return new Response('', {
-      status: 204,
-      headers: {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'POST, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type',
-      },
+  if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
+  const authorization = request.headers.get('authorization');
+  if (!/^Bearer [a-zA-Z0-9._~-]+$/i.test(authorization || '')) return json({ error: 'Unauthorized' }, 401);
+  const { VITE_SUPABASE_URL: url, VITE_SUPABASE_ANON_KEY: apikey } = process.env;
+  if (!apikey || !url?.startsWith('https://')) return json({ error: 'Access check unavailable' }, 503);
+  try {
+    // PostgREST validates the bearer token. Use the exact same session check as the sales table.
+    const approval = await fetch(new URL('/rest/v1/rpc/lcare_sales_access', url).href, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', apikey, Authorization: authorization },
+      body: '{}', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(8000),
     });
-  }
-
-  if (request.method !== 'POST') {
-    // Allow a simple GET health-check to verify the key is configured
-    if (request.method === 'GET') {
-      const hasKey = !!process.env.ANTHROPIC_API_KEY;
-      return json({
-        ok: true,
-        function: 'extract',
-        apiKeyConfigured: hasKey,
-        message: hasKey
-          ? 'المفتاح مضبوط ✓ — الدالة جاهزة'
-          : 'تحذير: ANTHROPIC_API_KEY غير مضبوط. أضِفه من Site settings ← Environment variables ثم أعد النشر.',
-      });
-    }
-    return json({ error: 'Method not allowed' }, 405);
+    if (approval.status === 401 || approval.status === 403) return json({ error: 'Unauthorized' }, 401);
+    if (!approval.ok) return json({ error: 'Access check unavailable' }, 503);
+    if (await approval.json() !== true) return json({ error: 'Forbidden' }, 403);
+  } catch {
+    return json({ error: 'Access check unavailable' }, 503);
   }
 
   const apiKey = process.env.ANTHROPIC_API_KEY;
@@ -45,6 +35,7 @@ export default async (request) => {
   let body;
   try {
     body = await request.json();
+    if (!body || !Array.isArray(body.messages)) return json({ error: 'Invalid messages' }, 400);
   } catch (e) {
     return json({ error: 'Invalid JSON body' }, 400);
   }
@@ -59,6 +50,7 @@ export default async (request) => {
   try {
     const resp = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'content-type': 'application/json',
         'x-api-key': apiKey,
@@ -67,16 +59,17 @@ export default async (request) => {
       body: JSON.stringify(payload),
     });
 
+    if (resp.status === 401 || resp.status === 403) return json({ error: 'Extraction service unavailable' }, 502);
     const text = await resp.text();
     return new Response(text, {
       status: resp.status,
       headers: {
         'content-type': 'application/json',
-        'Access-Control-Allow-Origin': '*',
+        'Cache-Control': 'no-store',
       },
     });
-  } catch (err) {
-    return json({ error: 'Upstream error: ' + err.message }, 502);
+  } catch {
+    return json({ error: 'Upstream error' }, 502);
   }
 };
 
@@ -85,7 +78,7 @@ function json(obj, status = 200) {
     status,
     headers: {
       'content-type': 'application/json',
-      'Access-Control-Allow-Origin': '*',
+      'Cache-Control': 'no-store',
     },
   });
 }

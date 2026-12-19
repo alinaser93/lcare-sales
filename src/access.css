@@ -1,0 +1,21 @@
+.sales-entry{display:grid;place-items:center;min-height:100vh;min-height:100dvh;background:radial-gradient(ellipse at 82% 0,#9be2d879,transparent 51%),linear-gradient(150deg,#eefaf8,#f7f9fa 62%,#e3f3f2);color:#112f36;padding:24px 16px;font-family:Tahoma,Arial,sans-serif}
+.sales-entry section{width:min(100%,412px);min-width:0;background:#ffffffeb;border:1px solid white;border-radius:28px;box-shadow:0 12px 45px #124c4b15,0 0 0 1px #2069600a;padding:clamp(21px,6vw,36px)}
+.sales-entry header,.sales-entry footer,.sales-input,.sales-entry button{display:flex;align-items:center}
+.sales-entry header{gap:10px;margin-bottom:28px}
+.sales-entry header span{background:linear-gradient(140deg,#18b4a6,#087e75);border-radius:16px;width:48px;height:48px;display:grid;place-items:center;box-shadow:0 5px 12px #087e7526,inset 0 1px 1px #ffffff78;color:white;font:bold 26px Arial}
+.sales-entry strong{font:bold 24px Arial;letter-spacing:-.6px}
+.sales-entry em{font-style:normal;font-weight:700;font-size:14px;color:#096c67;border-inline-start:1px solid #d2e8e6;padding-inline-start:10px}
+.sales-entry h1{font-size:26px;font-weight:800;line-height:1.5}
+.sales-entry p{font-size:15px;line-height:1.8;color:#52696c;margin:6px 0}
+.sales-entry label{display:block;color:#1e383a;font-size:14px;font-weight:700;margin:19px 0 8px}
+.sales-input{gap:10px;border:1px solid #c8dad9;border-radius:14px;padding-inline:13px 5px;background:white;color:#517270;min-height:53px}
+.sales-input:focus-within{border-color:#087c72;box-shadow:0 0 0 3px #c9f0ea}
+.sales-input input{min-width:0;flex:1;line-height:1.6;padding:11px 5px;color:#132c34;font-size:16px;outline:none}
+.sales-input button{width:44px;height:44px;justify-content:center}
+.sales-entry [type=submit]{background:linear-gradient(135deg,#088577,#006a62);border-radius:15px;color:white;font-size:17px;font-weight:bold;justify-content:center;gap:12px;min-height:53px;width:100%;margin-top:25px;box-shadow:0 6px 14px #087e7526}
+.sales-entry [type=submit]:disabled{opacity:.74;cursor:wait}
+.sales-entry button:focus-visible{outline:3px solid #087c72;outline-offset:3px}
+.sales-entry [role=alert]{color:#9b2a25;margin-top:13px;font-size:14px}
+.sales-entry footer{margin-top:22px;gap:7px;justify-content:center;font-size:13px;line-height:1.7;color:#52696c}
+.sales-entry svg{flex:none}
+.sales-entry footer svg{color:#097b70}
