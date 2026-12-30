@@ -19,7 +19,7 @@ const SENSOR_TYPES = {
   libre2_plus:       { name: 'Libre 2 Plus',        duration: 15, reminderBefore: 2, defaultPrice: 105000, color: 'bg-blue-100 text-blue-800 border-blue-200',     videoUrl: '' },
   libre3_plus:       { name: 'Libre 3 Plus',        duration: 15, reminderBefore: 2, defaultPrice: 125000, color: 'bg-indigo-100 text-indigo-800 border-indigo-200', videoUrl: '' },
   sibionics_gs1:     { name: 'Sibionics GS1',        duration: 14, reminderBefore: 2, defaultPrice: 65000,  color: 'bg-emerald-100 text-teal-800 border-emerald-200', videoUrl: '' },
-  sibionics_android: { name: 'Sibionics أندرويد',   duration: 25, reminderBefore: 2, defaultPrice: 65000,  color: 'bg-amber-100 text-amber-800 border-amber-200',   videoUrl: '' },
+  sibionics_android: { name: 'Sibionics أندرويد',   duration: 25, reminderBefore: 2, defaultPrice: 60000,  color: 'bg-amber-100 text-amber-800 border-amber-200',   videoUrl: '' },
 };
 
 const PLATFORMS = {
@@ -93,11 +93,11 @@ const normalizePhone = (raw) => {
 };
 const waPhone = (p) => (p || '').replace(/[^\d]/g, '');
 
-// GS1 and D1 can have identical prices. Require model evidence for imported Sibionics orders.
+// Prices change over time. Require model evidence for imported Sibionics orders.
 const sibionicsRules = `- سيبايونكس GS1 أو جي إس 1 أو النسخة الأوروبية → sibionics_gs1.
 - سيبايونكس D1 أو النسخة الصينية أو الآسيوية أو إصدار أندرويد → sibionics_android.
 - انقل اسم الموديل أو النسخة كما ورد في الطلب إلى sensorEvidence. ذكر نوع هاتف الزبون وحده لا يحدد النسخة.
-- لا تستنتج الموديل من السعر. النسختان قد تباعان بـ ٦٥ ألف دينار. إذا ذُكر السعر وحده أو سيبايونكس دون نسخة، اجعل sensorType وsensorEvidence بقيمة null.
+- لا تستنتج الموديل من السعر لأن الأسعار تختلف بمرور الوقت. إذا ذُكر السعر وحده أو سيبايونكس دون نسخة، اجعل sensorType وsensorEvidence بقيمة null.
 - احتفظ بالسعر الصريح للقطعة حتى لو كان قديماً. إذا لم يرد سعر فأرجع price بقيمة null.`;
 
 const identifyImportedSensor = order => {
