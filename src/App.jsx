@@ -18,7 +18,7 @@ const SENSOR_TYPES = {
   libre2:            { name: 'Libre 2',              duration: 14, reminderBefore: 2, defaultPrice: 95000,  color: 'bg-sky-100 text-sky-800 border-sky-200',       videoUrl: '' },
   libre2_plus:       { name: 'Libre 2 Plus',        duration: 15, reminderBefore: 2, defaultPrice: 105000, color: 'bg-blue-100 text-blue-800 border-blue-200',     videoUrl: '' },
   libre3_plus:       { name: 'Libre 3 Plus',        duration: 15, reminderBefore: 2, defaultPrice: 125000, color: 'bg-indigo-100 text-indigo-800 border-indigo-200', videoUrl: '' },
-  sibionics_gs1:     { name: 'Sibionics GS1',        duration: 14, reminderBefore: 2, defaultPrice: 80000,  color: 'bg-emerald-100 text-teal-800 border-emerald-200', videoUrl: '' },
+  sibionics_gs1:     { name: 'Sibionics GS1',        duration: 14, reminderBefore: 2, defaultPrice: 65000,  color: 'bg-emerald-100 text-teal-800 border-emerald-200', videoUrl: '' },
   sibionics_android: { name: 'Sibionics أندرويد',   duration: 25, reminderBefore: 2, defaultPrice: 65000,  color: 'bg-amber-100 text-amber-800 border-amber-200',   videoUrl: '' },
 };
 
@@ -93,6 +93,24 @@ const normalizePhone = (raw) => {
 };
 const waPhone = (p) => (p || '').replace(/[^\d]/g, '');
 
+// GS1 and D1 can have identical prices. Require model evidence for imported Sibionics orders.
+const sibionicsRules = `- سيبايونكس GS1 أو جي إس 1 أو النسخة الأوروبية → sibionics_gs1.
+- سيبايونكس D1 أو النسخة الصينية أو الآسيوية أو إصدار أندرويد → sibionics_android.
+- انقل اسم الموديل أو النسخة كما ورد في الطلب إلى sensorEvidence. ذكر نوع هاتف الزبون وحده لا يحدد النسخة.
+- لا تستنتج الموديل من السعر. النسختان قد تباعان بـ ٦٥ ألف دينار. إذا ذُكر السعر وحده أو سيبايونكس دون نسخة، اجعل sensorType وsensorEvidence بقيمة null.
+- احتفظ بالسعر الصريح للقطعة حتى لو كان قديماً. إذا لم يرد سعر فأرجع price بقيمة null.`;
+
+const identifyImportedSensor = order => {
+  const type = order.sensorType;
+  if (typeof type !== 'string' || !Object.hasOwn(SENSOR_TYPES, type)) return '';
+  if (!type.startsWith('sibionics_')) return type;
+  const label = String(order.sensorEvidence || '').toLowerCase()
+    .replace(/[أإآ]/g, 'ا').replace(/[١۱]/g, '1').replace(/[\u064b-\u065f\s_-]/g, '');
+  const eu = /gs1|جياس1|اوروب|اورب|european/.test(label);
+  const cn = /d1|دي1|صين|اسيو|اندرويد|android|chinese|asian/.test(label);
+  return eu !== cn && type === (eu ? 'sibionics_gs1' : 'sibionics_android') ? type : '';
+};
+
 // ================ Extract via Claude Vision ================
 const extractFromScreenshot = async (base64, mediaType) => {
   const prompt = `أنت مساعد متخصص باستخراج بيانات الطلبات من محادثات عربية (عراقية غالباً). استخرج من هذه الصورة البيانات وأرجعها كـ JSON نقي فقط بدون أي نص إضافي وبدون markdown fences.
@@ -103,8 +121,9 @@ const extractFromScreenshot = async (base64, mediaType) => {
   "phone": "رقم الهاتف كما هو مكتوب",
   "address": "العنوان الكامل (المحافظة والمنطقة والتفاصيل)",
   "city": "المحافظة فقط (بغداد، البصرة، ...)",
-  "sensorType": أحد هذه القيم: "libre2" أو "libre3_plus" أو "sibionics_gs1" أو "sibionics_android",
-  "price": السعر بالدينار العراقي كرقم فقط,
+  "sensorType": أحد هذه القيم: "libre2" أو "libre3_plus" أو "sibionics_gs1" أو "sibionics_android" أو null,
+  "sensorEvidence": اسم الموديل أو النسخة في الطلب أو null,
+  "price": سعر القطعة بالدينار العراقي دون التوصيل أو null,
   "deliveryFee": سعر التوصيل كرقم فقط (0 إذا لم يُذكر),
   "platform": أحد هذه القيم: "facebook" أو "instagram" أو "tiktok" (استنتج من سياق الصورة أو اجعلها null)
 }
@@ -112,8 +131,7 @@ const extractFromScreenshot = async (base64, mediaType) => {
 ملاحظات:
 - "ليبري 2" أو "libre 2" أو "النسخة الذهبية" → libre2
 - "ليبرا 3 بلص" أو "Libre 3 Plus" أو "الجيل الأحدث" → libre3_plus
-- "سيبايونكس" بدون أندرويد → sibionics_gs1
-- "سيبايونكس أندرويد" أو "٦٥" أو "65" → sibionics_android
+${sibionicsRules}
 - إذا لم تجد معلومة اجعلها null
 - أرجع JSON فقط.`;
 
@@ -218,8 +236,9 @@ const extractOrdersFromChat = async (fullText, onProgress) => {
     "phone": "رقم الهاتف 07XXXXXXXXX",
     "address": "العنوان الكامل",
     "city": "المحافظة فقط",
-    "sensorType": "libre2" أو "libre3_plus" أو "sibionics_gs1" أو "sibionics_android",
-    "price": سعر القطعة الواحدة بالدينار كرقم (بدون التوصيل),
+    "sensorType": "libre2" أو "libre3_plus" أو "sibionics_gs1" أو "sibionics_android" أو null,
+    "sensorEvidence": اسم الموديل أو النسخة في الطلب أو null,
+    "price": سعر القطعة الواحدة بالدينار كرقم (بدون التوصيل) أو null,
     "deliveryFee": أجور التوصيل كرقم (0 إذا "مجاني"),
     "saleDate": "YYYY-MM-DD من سطر [التاريخ]",
     "quantity": عدد القطع كرقم (1 افتراضياً)
@@ -227,11 +246,9 @@ const extractOrdersFromChat = async (fullText, onProgress) => {
 ]
 
 قواعد تحويل نوع الجهاز (مهمة جداً):
-- "ليبرا 2" أو "ليبري" أو "Libre 2" أو "النسخة الذهبية" أو "أبو الـ 95" → "libre2"
-- "ليبرا 3 بلص" أو "Libre 3 Plus" أو "أبو الـ 125" أو "الجيل الأحدث" → "libre3_plus"
-- "سيبايونكس" أو "Sibionics" أو "شرق اوسط" أو "أبو الـ 80" أو "أبو الـ 85" → "sibionics_gs1"
-- "اسيوي" أو "اندرويد" أو "أبو الـ 65" أو "أبو الـ 60" → "sibionics_android"
-- عبارة "أبو الـ X ألف" تشير للسعر: استعملها لتحديد النوع والسعر معاً (مثلاً "أبو الـ 85 ألف" = sibionics_gs1 بسعر 85000).
+- "ليبرا 2" أو "ليبري" أو "Libre 2" أو "النسخة الذهبية" → "libre2"
+- "ليبرا 3 بلص" أو "Libre 3 Plus" أو "الجيل الأحدث" → "libre3_plus"
+${sibionicsRules}
 
 قواعد أخرى:
 - السعر: إذا ذُكر "سعر الجهاز" استعمله؛ إن لم يُذكر استنتجه من "أبو الـ X ألف"؛ "العدد (2)" يعني quantity=2 و price سعر القطعة الواحدة.
@@ -301,6 +318,7 @@ const extractOrdersFromChat = async (fullText, onProgress) => {
   const map = new Map();
   for (const o of allOrders) {
     if (!o || !o.phone) continue;
+    o.sensorType = identifyImportedSensor(o);
     const key = String(o.phone).replace(/\D/g, '') + '|' + (o.saleDate || '') + '|' + (o.sensorType || '');
     map.set(key, o);
   }
@@ -756,7 +774,8 @@ export default function LCareSalesApp({ onLogout }) {
     for (const o of orders) {
       const phone = normalizePhone(o.phone);
       if (!phone) continue;
-      const sensorType = o.sensorType && SENSOR_TYPES[o.sensorType] ? o.sensorType : 'libre2';
+      const sensorType = o.sensorType;
+      if (!Object.hasOwn(SENSOR_TYPES, sensorType)) continue;
       const sensor = SENSOR_TYPES[sensorType];
       const saleDate = o.saleDate || todayISO();
       const dedupKey = phone + '|' + saleDate;
@@ -1477,13 +1496,13 @@ function NewSale({ onSave, showToast }) {
     try {
       const data = await extractFromScreenshot(imageBase64, imageMediaType);
       setForm(f => {
-        const newSensor = data.sensorType || f.sensorType;
-        const sensorCfg = SENSOR_TYPES[newSensor] || SENSOR_TYPES[f.sensorType];
+        const newSensor = identifyImportedSensor(data);
+        const sensorCfg = SENSOR_TYPES[newSensor];
         // Robust price: use extracted only if it's a valid positive number
         const extractedPrice = Number(data.price);
         const finalPrice = (data.price && !isNaN(extractedPrice) && extractedPrice > 0)
           ? extractedPrice
-          : sensorCfg.defaultPrice;
+          : (sensorCfg?.defaultPrice ?? '');
         // Delivery: allow explicit 0 (free) but fall back to default if missing/empty
         const extractedDelivery = data.deliveryFee;
         const finalDelivery = (extractedDelivery !== null && extractedDelivery !== undefined && extractedDelivery !== '' && !isNaN(Number(extractedDelivery)))
@@ -1510,7 +1529,7 @@ function NewSale({ onSave, showToast }) {
   };
 
   const handleSave = async () => {
-    if (!form.customerName || !form.customerPhone || !form.customerAddress || !form.price) {
+    if (!form.sensorType || !form.customerName || !form.customerPhone || !form.customerAddress || !form.price) {
       showToast('املأ الحقول المطلوبة', 'error');
       return;
     }
@@ -1590,7 +1609,7 @@ function NewSale({ onSave, showToast }) {
           <label className="text-xs font-semibold text-slate-700 mb-1.5 block">نوع السنسر *</label>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
             {Object.entries(SENSOR_TYPES).map(([k, v]) => (
-              <button key={k} onClick={() => setForm(f => ({...f, sensorType: k, price: v.defaultPrice}))}
+              <button key={k} onClick={() => setForm(f => ({...f, sensorType: k, price: !f.sensorType && f.price ? f.price : v.defaultPrice}))}
                 className={`p-3.5 rounded-2xl border-2 text-right transition ${form.sensorType === k ? 'border-teal-500 bg-teal-50 shadow-brand' : 'border-slate-200 hover:border-slate-300 bg-white'}`}>
                 <div className="font-bold text-sm text-slate-900">{v.name}</div>
                 <div className="text-xs text-slate-400 mt-0.5">{v.duration} يوم</div>
@@ -1606,7 +1625,7 @@ function NewSale({ onSave, showToast }) {
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <label className="text-xs font-semibold text-slate-700">السعر *</label>
-              {form.price !== SENSOR_TYPES[form.sensorType].defaultPrice && (
+              {form.sensorType && form.price !== SENSOR_TYPES[form.sensorType].defaultPrice && (
                 <button
                   type="button"
                   onClick={() => setForm(f => ({...f, price: SENSOR_TYPES[f.sensorType].defaultPrice}))}
@@ -1621,7 +1640,9 @@ function NewSale({ onSave, showToast }) {
               onChange={e => setForm(f => ({...f, price: e.target.value === '' ? '' : Number(e.target.value)}))}
               className="w-full px-3 py-2.5 rounded-lg border border-slate-300 bg-slate-50 focus:bg-white focus:border-teal-600 focus:ring-2 focus:ring-teal-100 text-sm outline-none transition font-semibold"
             />
-            <div className="text-[10px] text-slate-400 mt-1">افتراضي: {fmtMoney(SENSOR_TYPES[form.sensorType].defaultPrice)}</div>
+            {form.sensorType
+              ? <div className="text-[10px] text-slate-400 mt-1">افتراضي: {fmtMoney(SENSOR_TYPES[form.sensorType].defaultPrice)}</div>
+              : <div className="text-xs text-amber-800 mt-1">اختر نوع الحساس قبل الحفظ. السعر وحده ما يحدد النسخة.</div>}
           </div>
 
           <div>
@@ -3098,10 +3119,11 @@ function ChatImporter({ onImport, setPendingConfirm, existingCount }) {
   };
 
   const selectedCount = Object.values(selected).filter(Boolean).length;
+  const missingModel = orders.some((o, i) => selected[i] && !o.sensorType);
 
   const confirmImport = () => {
     const chosen = orders.filter((_, i) => selected[i]);
-    if (chosen.length === 0) return;
+    if (chosen.length === 0 || missingModel) return;
     setPendingConfirm({
       title: 'تأكيد الاستيراد',
       message: `سيتم إضافة ${chosen.length} طلب إلى قاعدة البيانات.\nالطلبات لأرقام موجودة مسبقاً ستُحسب كتجديد.`,
@@ -3189,7 +3211,20 @@ function ChatImporter({ onImport, setPendingConfirm, existingCount }) {
 
         <div className="space-y-2">
           {orders.map((o, i) => {
-            const sensor = SENSOR_TYPES[o.sensorType] || SENSOR_TYPES.libre2;
+            const sensor = SENSOR_TYPES[o.sensorType];
+            if (!sensor) return (
+              <div key={i} className="rounded-2xl border border-amber-300 bg-amber-50 p-3 space-y-2">
+                <label className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={!!selected[i]} onChange={e => setSelected({ ...selected, [i]: e.target.checked })} />
+                  {o.name} · {normalizePhone(o.phone)} · {o.saleDate} {o.price ? fmtMoney(o.price) : ''}
+                </label>
+                <select className="w-full p-2 rounded-xl" aria-label="تحديد نوع الحساس" value=""
+                  onChange={e => setOrders(orders.map((r, j) => i === j ? { ...r, sensorType: e.target.value } : r))}>
+                  <option value="" disabled>اختر الحساس أو ألغِ تحديد الطلب</option>
+                  {Object.entries(SENSOR_TYPES).map(([k, v]) => <option key={k} value={k}>{v.name}</option>)}
+                </select>
+              </div>
+            );
             const isSel = selected[i];
             return (
               <button key={i} onClick={() => setSelected(s => ({ ...s, [i]: !s[i] }))}
@@ -3210,7 +3245,7 @@ function ChatImporter({ onImport, setPendingConfirm, existingCount }) {
                     </div>
                     {o.address && <div className="text-xs text-slate-400 mt-1 truncate">{o.address}</div>}
                     <div className="text-xs font-bold text-teal-700 mt-1">
-                      {fmtMoney(o.price)}{(o.deliveryFee && Number(o.deliveryFee) > 0) ? ` + ${fmtMoney(o.deliveryFee)} توصيل` : ' • توصيل مجاني'}
+                      {fmtMoney(Number(o.price) > 0 ? o.price : sensor.defaultPrice)}{(o.deliveryFee && Number(o.deliveryFee) > 0) ? ` + ${fmtMoney(o.deliveryFee)} توصيل` : ' • توصيل مجاني'}
                     </div>
                   </div>
                 </div>
@@ -3221,7 +3256,7 @@ function ChatImporter({ onImport, setPendingConfirm, existingCount }) {
 
         <div className="sticky bottom-20 md:bottom-4 flex gap-2 bg-gradient-to-t from-slate-50 via-slate-50/95 to-transparent pt-3 pb-1">
           <button onClick={reset} className="px-4 py-3.5 rounded-2xl font-bold text-sm bg-white border border-slate-200 text-slate-600">إلغاء</button>
-          <button onClick={confirmImport} disabled={selectedCount === 0}
+          <button onClick={confirmImport} disabled={selectedCount === 0 || missingModel}
             className="flex-1 brand-grad text-white py-3.5 rounded-2xl font-bold flex items-center justify-center gap-2 shadow-brand active:scale-[0.99] transition disabled:opacity-50">
             <Check className="w-4 h-4" />استيراد {selectedCount} طلب
           </button>
